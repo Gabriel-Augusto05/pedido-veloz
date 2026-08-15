@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pedidos-veloz
+  labels:
+    # Pod Security Admission: aplica o perfil "restricted" nativo do Kubernetes
+    # (substitui o antigo PodSecurityPolicy). Bloqueia containers privilegiados,
+    # exige runAsNonRoot, nega hostNetwork/hostPID, etc.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

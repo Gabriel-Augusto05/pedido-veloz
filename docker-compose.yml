@@ -1,0 +1,144 @@
+name: pedidos-veloz
+
+services:
+  # ---------------------- Infraestrutura ----------------------
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-veloz}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-veloz}
+      POSTGRES_DB: ${DB_NAME:-pedidos_veloz}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-veloz}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    restart: unless-stopped
+    ports:
+      - "5672:5672"   # protocolo AMQP
+      - "15672:15672" # console de administracao
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------------------- Microsservicos da aplicacao ----------------------
+  api-gateway:
+    build: ./services/api-gateway
+    image: pedidos-veloz/api-gateway:local
+    restart: unless-stopped
+    ports:
+      - "8080:3000"
+    environment:
+      PEDIDOS_SERVICE_URL: http://pedidos-service:3001
+      PAGAMENTOS_SERVICE_URL: http://pagamentos-service:3002
+      ESTOQUE_SERVICE_URL: http://estoque-service:3003
+    depends_on:
+      - pedidos-service
+      - pagamentos-service
+      - estoque-service
+    networks:
+      - backend
+
+  pedidos-service:
+    build: ./services/pedidos-service
+    image: pedidos-veloz/pedidos-service:local
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_USER: ${DB_USER:-veloz}
+      DB_PASSWORD: ${DB_PASSWORD:-veloz}
+      DB_NAME: ${DB_NAME:-pedidos_veloz}
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      ESTOQUE_SERVICE_URL: http://estoque-service:3003
+      PAGAMENTOS_SERVICE_URL: http://pagamentos-service:3002
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - backend
+
+  pagamentos-service:
+    build: ./services/pagamentos-service
+    image: pedidos-veloz/pagamentos-service:local
+    restart: unless-stopped
+    environment:
+      PAYMENT_GATEWAY_API_KEY: ${PAYMENT_GATEWAY_API_KEY:-sandbox-key-local}
+      PAYMENT_DECLINE_RATE: "0.1"
+    networks:
+      - backend
+
+  estoque-service:
+    build: ./services/estoque-service
+    image: pedidos-veloz/estoque-service:local
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_USER: ${DB_USER:-veloz}
+      DB_PASSWORD: ${DB_PASSWORD:-veloz}
+      DB_NAME: ${DB_NAME:-pedidos_veloz}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
+
+  # ---------------------- Observabilidade ----------------------
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    restart: unless-stopped
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    networks:
+      - backend
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports:
+      - "3300:3000"
+    volumes:
+      - ./observability/grafana:/etc/grafana/provisioning/datasources:ro
+    depends_on:
+      - prometheus
+    networks:
+      - backend
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686" # UI de tracing distribuido
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+    networks:
+      - backend
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  pgdata:

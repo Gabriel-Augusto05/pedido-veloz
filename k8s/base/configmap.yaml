@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pedidos-veloz-config
+  namespace: pedidos-veloz
+data:
+  DB_HOST: "postgres"
+  DB_NAME: "pedidos_veloz"
+  PEDIDOS_SERVICE_URL: "http://pedidos-service:3001"
+  PAGAMENTOS_SERVICE_URL: "http://pagamentos-service:3002"
+  ESTOQUE_SERVICE_URL: "http://estoque-service:3003"
+  RABBITMQ_URL: "amqp://rabbitmq:5672"
+  PAYMENT_DECLINE_RATE: "0.1"

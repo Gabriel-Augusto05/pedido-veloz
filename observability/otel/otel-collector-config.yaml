@@ -1,0 +1,38 @@
+# Configuracao de referencia para o OpenTelemetry Collector.
+# Estrategia: cada servico exportaria spans via OTLP (HTTP/gRPC) para este collector,
+# que processa (batch, sampling) e encaminha para o backend de tracing (Jaeger) e,
+# opcionalmente, para um backend de logs/metricas centralizado (ex.: Loki, Tempo, Datadog).
+#
+# Proximo passo de evolucao do projeto (fora do escopo do MVP de 4 semanas):
+# instrumentar automaticamente os servicos Node.js com @opentelemetry/auto-instrumentations-node
+# apontando OTEL_EXPORTER_OTLP_ENDPOINT para este collector.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 5s
+  memory_limiter:
+    check_interval: 2s
+    limit_mib: 256
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  logging:
+    loglevel: info
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/jaeger, logging]

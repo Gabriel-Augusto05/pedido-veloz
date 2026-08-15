@@ -1,0 +1,81 @@
+# Estrategia de seguranca de rede: "default deny" seguido de liberacoes explicitas,
+# reduzindo o raio de explosao (blast radius) caso um servico seja comprometido.
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: pedidos-veloz
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: pedidos-veloz
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to: []
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-ingress
+  namespace: pedidos-veloz
+spec:
+  podSelector:
+    matchLabels: { app: api-gateway }
+  policyTypes: ["Ingress"]
+  ingress:
+    - {} # trafego externo entra via Ingress Controller -> Service -> Pod
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-internal-app-traffic
+  namespace: pedidos-veloz
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [pedidos-service, pagamentos-service, estoque-service, postgres, rabbitmq]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [api-gateway, pedidos-service, pagamentos-service, estoque-service]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-to-internal-services
+  namespace: pedidos-veloz
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [api-gateway, pedidos-service, pagamentos-service, estoque-service]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [pedidos-service, pagamentos-service, estoque-service, postgres, rabbitmq]
+    - to: # permite chamada externa do pagamentos-service ao gateway de pagamento real
+        - namespaceSelector: {}
+      ports:
+        - { protocol: TCP, port: 443 }

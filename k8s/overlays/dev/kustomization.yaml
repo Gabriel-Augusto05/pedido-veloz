@@ -1,0 +1,45 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: Deployment
+      name: pedidos-service
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: api-gateway
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: pagamentos-service
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: estoque-service
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+
+images:
+  - name: ghcr.io/loja-veloz/api-gateway
+    newTag: dev
+  - name: ghcr.io/loja-veloz/pedidos-service
+    newTag: dev
+  - name: ghcr.io/loja-veloz/pagamentos-service
+    newTag: dev
+  - name: ghcr.io/loja-veloz/estoque-service
+    newTag: dev

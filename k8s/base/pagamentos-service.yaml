@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pagamentos-service
+  namespace: pedidos-veloz
+  labels: { app: pagamentos-service }
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app: pagamentos-service }
+  template:
+    metadata:
+      labels: { app: pagamentos-service }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: pagamentos-service
+          image: ghcr.io/loja-veloz/pagamentos-service:1.0.0
+          ports: [{ containerPort: 3002 }]
+          envFrom:
+            - configMapRef: { name: pedidos-veloz-config }
+          env:
+            - name: PAYMENT_GATEWAY_API_KEY
+              valueFrom: { secretKeyRef: { name: pedidos-veloz-secrets, key: PAYMENT_GATEWAY_API_KEY } }
+          readinessProbe:
+            httpGet: { path: /health/ready, port: 3002 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health/live, port: 3002 }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pagamentos-service
+  namespace: pedidos-veloz
+spec:
+  selector: { app: pagamentos-service }
+  ports:
+    - port: 3002
+      targetPort: 3002

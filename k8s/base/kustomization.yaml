@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: pedidos-veloz
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  # secret.example.yaml NAO e listado aqui de proposito: o Secret real e criado
+  # fora do Git (via CI/CD ou External Secrets Operator). Veja o comentario no arquivo.
+  - postgres.yaml
+  - rabbitmq.yaml
+  - api-gateway.yaml
+  - pedidos-service.yaml
+  - pagamentos-service.yaml
+  - estoque-service.yaml
+  - hpa.yaml
+  - networkpolicy.yaml
+
+commonLabels:
+  app.kubernetes.io/part-of: pedidos-veloz
+  app.kubernetes.io/managed-by: kustomize

@@ -1,0 +1,146 @@
+name: CI/CD - Pedidos Veloz
+
+# Gatilhos: toda alteracao em main dispara o pipeline completo (build, test, deploy).
+# Pull requests disparam apenas as etapas de validacao (lint/test/scan), sem deploy,
+# funcionando como gate de qualidade antes do merge.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAMESPACE: ${{ github.repository_owner }}/loja-veloz
+
+jobs:
+  # ------------------------------------------------------------------
+  # 1) Lint e testes unitarios de cada microsservico (matriz)
+  # ------------------------------------------------------------------
+  lint-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [api-gateway, pedidos-service, pagamentos-service, estoque-service]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: services/${{ matrix.service }}/package.json
+
+      - name: Instalar dependencias
+        working-directory: services/${{ matrix.service }}
+        run: npm install
+
+      - name: Rodar testes (se existirem)
+        working-directory: services/${{ matrix.service }}
+        run: npm test --if-present
+
+      - name: Auditoria de dependencias (vulnerabilidades conhecidas)
+        working-directory: services/${{ matrix.service }}
+        run: npm audit --audit-level=high || true # nao quebra o pipeline, mas fica visivel no log
+
+  # ------------------------------------------------------------------
+  # 2) Build multi-stage + scan de vulnerabilidades da imagem + push para o registry
+  #    Executa apenas em push para main (nao em PR), e somente apos os testes passarem.
+  # ------------------------------------------------------------------
+  build-and-push:
+    needs: lint-and-test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [api-gateway, pedidos-service, pagamentos-service, estoque-service]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login no GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }} # secret gerenciado pelo GitHub, nunca em texto plano
+
+      - name: Build da imagem
+        uses: docker/build-push-action@v5
+        with:
+          context: services/${{ matrix.service }}
+          push: false
+          load: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.service }}:${{ github.sha }}
+
+      - name: Scan de vulnerabilidades com Trivy (gate de seguranca)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.service }}:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: 0 # em um cenario mais maduro, mudar para 1 para bloquear releases com CVEs criticas
+
+      - name: Publicar imagem versionada (sha + latest)
+        uses: docker/build-push-action@v5
+        with:
+          context: services/${{ matrix.service }}
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.service }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.service }}:latest
+
+  # ------------------------------------------------------------------
+  # 3) Deploy no cluster Kubernetes (ambiente "production"), com approval manual
+  #    via GitHub Environments (gate de aprovacao humano antes do deploy real).
+  # ------------------------------------------------------------------
+  deploy:
+    needs: build-and-push
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment:
+      name: production # exige aprovacao configurada em Settings > Environments
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Configurar kubeconfig
+        run: |
+          mkdir -p "$HOME/.kube"
+          echo "${{ secrets.KUBE_CONFIG_DATA }}" | base64 -d > "$HOME/.kube/config"
+
+      - name: Instalar kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Atualizar tags de imagem no overlay de producao
+        working-directory: k8s/overlays/prod
+        run: |
+          kustomize edit set image \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/api-gateway=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/api-gateway:${{ github.sha }} \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/pedidos-service=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/pedidos-service:${{ github.sha }} \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/pagamentos-service=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/pagamentos-service:${{ github.sha }} \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/estoque-service=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/estoque-service:${{ github.sha }}
+
+      - name: Aplicar manifests (rolling update nativo do Kubernetes)
+        run: kubectl apply -k k8s/overlays/prod
+
+      - name: Aguardar rollout e validar saude (gate pos-deploy)
+        run: |
+          kubectl rollout status deployment/api-gateway -n pedidos-veloz --timeout=180s
+          kubectl rollout status deployment/pedidos-service -n pedidos-veloz --timeout=180s
+          kubectl rollout status deployment/pagamentos-service -n pedidos-veloz --timeout=180s
+          kubectl rollout status deployment/estoque-service -n pedidos-veloz --timeout=180s
+
+      - name: Rollback automatico em caso de falha
+        if: failure()
+        run: |
+          kubectl rollout undo deployment/api-gateway -n pedidos-veloz
+          kubectl rollout undo deployment/pedidos-service -n pedidos-veloz
+          kubectl rollout undo deployment/pagamentos-service -n pedidos-veloz
+          kubectl rollout undo deployment/estoque-service -n pedidos-veloz
